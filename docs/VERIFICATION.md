@@ -1,5 +1,11 @@
 # Проверка и границы
 
+## Linux и Windows x64 CLI · 2026-12-18
+
+- На Linux (Ubuntu 24.04, pc-xeon, NetBird) `configure → cli-install → doctor --network → cli -- --version` прошли: установлен официальный CLI 1.6.0, VPS-выход NL/TLS 1.3, версия ответила `1.6.0`.
+- На Windows 10 x64 (pc-forge, NetBird) те же шаги прошли: установлен `%LOCALAPPDATA%\teogravity\cli\agy.exe` 1.6.0 (receipt SHA-256 `74f83a9d…98a054`, archive SHA-512 `46ee993d…881d130`), `doctor --network` дал NL/TLS 1.2, `cli -- --version` через VPS ответил `1.6.0`, `--help` показал штатные команды голосового CLI. GUI/вход и генерация модели не проверялись; это CLI-маршрут.
+- Windows использует Git for Windows `ssh.exe` (или системный OpenSSH), если он есть; для VPS-алиаса нужен рабочий ключ в `~/.ssh/config` и `known_hosts`.
+
 Дата: 2026-11-28. Этот файл описывает конкретный исходный Mac, а не результат для всех пользователей.
 
 ## Optional Linux x64 eligibility patch

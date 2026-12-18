@@ -22,9 +22,22 @@ import time
 import urllib.request
 import urllib.parse
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 ROOT = Path(__file__).resolve().parent
-STATE = Path.home() / (".local/state/teogravity" if sys.platform == "linux" else "Library/Application Support/TeoGravity")
+_IS_WINDOWS = os.name == "nt" or sys.platform == "win32"
+_IS_LINUX = sys.platform.startswith("linux")
+_IS_MAC = sys.platform == "darwin"
+
+
+def state_path():
+    if _IS_WINDOWS:
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "teogravity"
+    if _IS_LINUX:
+        return Path.home() / ".local/state/teogravity"
+    return Path.home() / "Library/Application Support/TeoGravity"
+
+
+STATE = state_path()
 CONFIG = STATE / "config.json"
 DEFAULT_APP = Path.home() / "Applications/TeoGravity.app"
 LS_REL = Path("Contents/Resources/bin/language_server")
@@ -45,7 +58,7 @@ def run(args, **kwargs):
 
 def mac_only():
     if sys.platform != "darwin":
-        raise Error("Эта версия поддерживает только macOS Apple Silicon.")
+        raise Error("Этот режим поддерживает только macOS Apple Silicon.")
 
 
 def digest(path):
@@ -83,13 +96,51 @@ def manifest():
 
 
 def cli_spec():
-    key = "cli-linux-x64" if sys.platform == "linux" else "cli-macos-arm64"
-    return json.loads((ROOT / "supported-builds.json").read_text())[key]
+    if _IS_WINDOWS:
+        key = "cli-windows-x64"
+    elif _IS_LINUX:
+        key = "cli-linux-x64"
+    else:
+        key = "cli-macos-arm64"
+    pins = json.loads((ROOT / "supported-builds.json").read_text())
+    if key not in pins:
+        raise Error(f"Официальный CLI для этой платформы не закреплён: {key}.")
+    return pins[key]
 
 
 def check_cli_platform():
-    if (sys.platform, platform.machine()) not in (("darwin", "arm64"), ("linux", "x86_64")):
-        raise Error("Официальный CLI поддерживается на Linux x86_64 и macOS Apple Silicon.")
+    machine = platform.machine().lower()
+    supported = (
+        (sys.platform == "darwin" and machine == "arm64")
+        or (sys.platform.startswith("linux") and machine in ("x86_64", "amd64"))
+        or (_IS_WINDOWS and machine in ("amd64", "x86_64"))
+    )
+    if not supported:
+        raise Error("Официальный CLI поддерживается на Linux x86_64, Windows x86_64 и macOS Apple Silicon.")
+
+
+def cli_binary_name():
+    return "agy.exe" if _IS_WINDOWS else "agy"
+
+
+def cli_binary(state=None):
+    state = STATE if state is None else state
+    return state / "cli" / cli_binary_name()
+
+
+def ssh_program():
+    if _IS_WINDOWS:
+        git = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/ssh.exe"
+        if git.is_file():
+            return str(git)
+        return shutil.which("ssh") or "ssh"
+    return "/usr/bin/ssh"
+
+
+def curl_program():
+    if _IS_WINDOWS:
+        return shutil.which("curl") or "curl"
+    return "/usr/bin/curl"
 
 
 def verify_cli_signature(binary):
@@ -166,31 +217,41 @@ def install_cli(args):
     spec = cli_spec()
     target_dir = STATE / "cli"
     target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    binary = target_dir / "agy"
+    binary = target_dir / cli_binary_name()
     if binary.exists() or binary.is_symlink():
         verify_cli()
         print("Проверенный официальный CLI уже установлен.")
         return
     with tempfile.TemporaryDirectory(prefix="install-", dir=target_dir) as tmp:
-        archive = Path(tmp) / "official.tar.gz"
         checksum = hashlib.sha512()
-        with urllib.request.urlopen(spec["official_archive_url"], timeout=60) as response, archive.open("wb") as output:
-            url = urllib.parse.urlsplit(response.url)
-            if url.scheme != "https" or url.hostname != "storage.googleapis.com":
-                raise Error("Неожиданный адрес официального CLI.")
-            for block in iter(lambda: response.read(1024 * 1024), b""):
-                checksum.update(block)
-                output.write(block)
+        if _IS_WINDOWS:
+            staged = Path(tmp) / cli_binary_name()
+            with urllib.request.urlopen(spec["official_archive_url"], timeout=60) as response, staged.open("wb") as output:
+                url = urllib.parse.urlsplit(response.url)
+                if url.scheme != "https" or url.hostname != "storage.googleapis.com":
+                    raise Error("Неожиданный адрес официального CLI.")
+                for block in iter(lambda: response.read(1024 * 1024), b""):
+                    checksum.update(block)
+                    output.write(block)
+        else:
+            archive = Path(tmp) / "official.tar.gz"
+            with urllib.request.urlopen(spec["official_archive_url"], timeout=60) as response, archive.open("wb") as output:
+                url = urllib.parse.urlsplit(response.url)
+                if url.scheme != "https" or url.hostname != "storage.googleapis.com":
+                    raise Error("Неожиданный адрес официального CLI.")
+                for block in iter(lambda: response.read(1024 * 1024), b""):
+                    checksum.update(block)
+                    output.write(block)
+            staged = Path(tmp) / "agy"
+            with tarfile.open(archive, "r:gz") as tar:
+                member = tar.getmember("antigravity")
+                if not member.isfile() or not 0 < member.size < 1024 * 1024 * 1024:
+                    raise Error("Некорректный executable в архиве CLI.")
+                with tar.extractfile(member) as source, staged.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+            staged.chmod(0o700)
         if checksum.hexdigest() != spec["sha512"]:
             raise Error("SHA-512 официального CLI не совпал; установка остановлена.")
-        staged = Path(tmp) / "agy"
-        with tarfile.open(archive, "r:gz") as tar:
-            member = tar.getmember("antigravity")
-            if not member.isfile() or not 0 < member.size < 1024 * 1024 * 1024:
-                raise Error("Некорректный executable в архиве CLI.")
-            with tar.extractfile(member) as source, staged.open("wb") as output:
-                shutil.copyfileobj(source, output)
-        staged.chmod(0o700)
         verify_cli_signature(staged)
         receipt = {"version": spec["version"], "sha256": digest(staged), "archive_sha512": spec["sha512"],
                    "unmodified_google_binary": True}
@@ -200,7 +261,7 @@ def install_cli(args):
 
 
 def verify_cli():
-    binary = STATE / "cli/agy"
+    binary = cli_binary()
     receipt_path = STATE / "cli-installation.json"
     if binary.is_symlink() or not binary.is_file() or not receipt_path.is_file():
         raise Error("Сначала выполните python3 teogravity.py cli-install.")
@@ -245,7 +306,8 @@ def launch_cli(args):
     with tunnel(config, ssh_config=args.ssh_config) as ssh:
         print("Официальный CLI, выход через VPS:", json.dumps(trace(config["socks_port"]), ensure_ascii=False), flush=True)
         # Inherit the actual terminal; one persistent official TUI session, no API bridge.
-        proc = subprocess.Popen(command, cwd=ROOT, env=cli_environment(config["socks_port"]))
+        proc = subprocess.Popen(command, cwd=ROOT, env=cli_environment(config["socks_port"]),
+                                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         try:
             while proc.poll() is None:
                 if ssh.poll() is not None:
@@ -270,13 +332,13 @@ def validate_port(port):
 
 
 def ssh_base(alias):
-    return ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+    return [ssh_program(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ConnectTimeout=10", "-o", "ExitOnForwardFailure=yes",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
 
 
 def configure(args):
-    if sys.platform != "linux":
+    if not (sys.platform == "darwin" or _IS_LINUX or _IS_WINDOWS):
         mac_only()
     alias = validate_alias(args.ssh_alias)
     config = {"ssh_alias": alias, "socks_port": validate_port(args.port)}
@@ -290,7 +352,9 @@ def configure(args):
 
 def load_config(path=CONFIG):
     path = Path(path)
-    if path.is_symlink() or path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid():
+    if path.is_symlink():
+        raise Error("Конфигурация должна быть обычным файлом с правами 0600.")
+    if not _IS_WINDOWS and (path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid()):
         raise Error("Конфигурация должна быть обычным файлом с правами 0600.")
     c = json.loads(path.read_text())
     validate_alias(c["ssh_alias"])
@@ -430,8 +494,19 @@ def proxy_env(port, profile):
 
 
 def private_log(path):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)
+    if Path(path).is_symlink():
+        raise OSError("log path is a symlink")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(path, flags, 0o600)
+    if hasattr(os, "fchmod"):
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
     return os.fdopen(fd, "ab")
 
 
@@ -490,30 +565,37 @@ def stop_owned(proc):
 
 
 def trace(port):
-    result = run(["/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "20",
+    result = run([curl_program(), "--fail", "--silent", "--show-error", "--max-time", "20",
                   "--noproxy", "", "--socks5-hostname", f"127.0.0.1:{port}", "https://www.cloudflare.com/cdn-cgi/trace"])
     fields = dict(line.split("=", 1) for line in result.stdout.decode().splitlines() if "=" in line)
     return {k: fields.get(k) for k in ("loc", "warp", "tls")}
 
 
 def doctor(args):
-    mac_only()
     c = load_config()
-    app = desktop_path(c)
-    checks = {"configured": True, "version": VERSION, "app_version": manifest()["version"], "app_exists": app.exists()}
-    if checks["app_exists"]:
-        run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app])
-        receipt = json.loads((STATE / "installation.json").read_text())
-        checks["copy_signature_valid"] = True
-        checks["installed_ls_matches_receipt"] = digest(app / LS_REL) == receipt["patched_ls_sha256"]
-        if not checks["installed_ls_matches_receipt"]:
-            raise Error("Установленный language_server изменился после установки.")
+    if sys.platform == "darwin":
+        app = desktop_path(c)
+        checks = {"configured": True, "version": VERSION, "app_version": manifest()["version"], "app_exists": app.exists()}
+        if checks["app_exists"]:
+            run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app])
+            receipt = json.loads((STATE / "installation.json").read_text())
+            checks["copy_signature_valid"] = True
+            checks["installed_ls_matches_receipt"] = digest(app / LS_REL) == receipt["patched_ls_sha256"]
+            if not checks["installed_ls_matches_receipt"]:
+                raise Error("Установленный language_server изменился после установки.")
+    else:
+        checks = {"configured": True, "version": VERSION, "cli_version": cli_spec()["version"], "cli_exists": cli_binary().exists()}
+        if checks["cli_exists"]:
+            verify_cli()
+            checks["cli_valid"] = True
     if args.network:
-        with tunnel(c):
+        with tunnel(c, ssh_config=getattr(args, "ssh_config", None)):
             checks["egress"] = trace(c["socks_port"])
     print(json.dumps(checks, ensure_ascii=False, indent=2))
-    if not checks["app_exists"]:
+    if sys.platform == "darwin" and not checks["app_exists"]:
         raise Error("Сначала выполните prepare или fetch.")
+    if sys.platform != "darwin" and not checks.get("cli_valid", False):
+        raise Error("Сначала выполните python3 teogravity.py cli-install.")
 
 
 def launch(args):
@@ -557,8 +639,10 @@ def main():
     # Closing the launcher terminal must clean up only its own child processes.
     def interrupted(signum, frame):
         raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, interrupted)
-    signal.signal(signal.SIGHUP, interrupted)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, interrupted)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, interrupted)
     parser = argparse.ArgumentParser(description="TeoGravity — локальная копия Antigravity + собственный VPS")
     parser.add_argument("--version", action="version", version=VERSION)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -567,12 +651,13 @@ def main():
     cfg.add_argument("--port", type=int, default=18935)
     cfg.add_argument("--replace", action="store_true")
     cfg.set_defaults(func=configure)
-    prep = sub.add_parser("prepare", help="Создать копию из официального Antigravity App arm64")
+    prep = sub.add_parser("prepare", help="Создать копию из закреплённого Antigravity App arm64")
     prep.add_argument("--source", default="/Applications/Antigravity.app")
     prep.set_defaults(func=prepare)
     sub.add_parser("fetch", help="Скачать закреплённый официальный DMG и подготовить копию").set_defaults(func=fetch)
     doc = sub.add_parser("doctor", help="Проверить локальную установку")
     doc.add_argument("--network", action="store_true", help="Также проверить SSH и страну выхода")
+    doc.add_argument("--ssh-config", type=Path, help="Использовать отдельный файл конфигурации OpenSSH")
     doc.set_defaults(func=doctor)
     sub.add_parser("launch", help="Запустить копию и её SSH-туннель").set_defaults(func=launch)
     sub.add_parser("cli-install", help="Установить закреплённый неизменённый официальный CLI").set_defaults(func=install_cli)
