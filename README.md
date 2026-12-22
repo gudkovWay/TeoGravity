@@ -34,6 +34,8 @@ python3 teogravity.py cli
 
 ## Optional Linux x64 CLI eligibility patch
 
+The Linux installer now pins CLI 1.6.2. Run `python3 teogravity.py cli-install` after updating TeoGravity. The new executable and receipt live in `cli/1.6.2/` under the state directory. Earlier installations remain intact. `cli-patch` recognizes the official 1.6.2 binary and leaves it unchanged.
+
 For an already installed **Linux x64 Antigravity CLI 1.5.19**, an explicit patch command disables the local eligibility screen shown after OAuth, including a regional denial:
 
 ```sh
@@ -55,7 +57,7 @@ This standalone command does not install Linux CLI support or change the managed
 - Свой Google-аккаунт с доступом к Antigravity; подписка и её квоты остаются вашими.
 - SSH-вход по ключу без интерактивного пароля. Ключ с passphrase можно предварительно загрузить в системный ssh-agent.
 
-Основной CLI: **1.5.19** для macOS и **1.6.0** для Linux/Windows x86_64 (закреплено в `supported-builds.json`). Дополнительная desktop-копия — **App 2.41.2 arm64** для macOS Apple Silicon.
+The pinned CLI versions are **1.6.2** for Linux x86_64, **1.6.0** for Windows x86_64 and **1.5.19** for macOS. The optional desktop build is **App 2.41.2 arm64** for macOS Apple Silicon.
 
 ## Дополнительно: прежняя desktop-копия
 

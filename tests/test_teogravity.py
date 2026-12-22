@@ -161,9 +161,9 @@ class RuntimeTests(unittest.TestCase):
 
     def test_official_cli_tampering_rejected_before_execution(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tg, "STATE", Path(tmp)):
-            (Path(tmp)/"cli").mkdir()
-            (Path(tmp)/"cli/agy").write_bytes(b"altered")
-            (Path(tmp)/"cli-installation.json").write_text(json.dumps({"sha256": "wrong", "archive_sha512": tg.cli_spec()["sha512"]}))
+            tg.cli_binary().parent.mkdir(parents=True)
+            tg.cli_binary().write_bytes(b"altered")
+            tg.cli_receipt().write_text(json.dumps({"sha256": "wrong", "archive_sha512": tg.cli_spec()["sha512"]}))
             with mock.patch.object(tg, "run") as run, self.assertRaises(tg.Error):
                 tg.verify_cli()
             run.assert_not_called()
@@ -221,9 +221,9 @@ class RuntimeTests(unittest.TestCase):
 class CrossPlatformTests(unittest.TestCase):
     def test_cli_pins_cover_linux_and_windows(self):
         pins = json.loads((tg.ROOT / "supported-builds.json").read_text())
-        for key in ("cli-linux-x64", "cli-windows-x64"):
+        for key, version in (("cli-linux-x64", "1.6.2"), ("cli-windows-x64", "1.6.0")):
             with self.subTest(key=key):
-                self.assertEqual(pins[key]["version"], "1.6.0")
+                self.assertEqual(pins[key]["version"], version)
                 self.assertTrue(pins[key]["official_archive_url"].startswith("https://storage.googleapis.com/"))
                 self.assertEqual(len(pins[key]["sha512"]), 128)
 
@@ -272,10 +272,11 @@ class CrossPlatformTests(unittest.TestCase):
     def test_doctor_on_linux_reports_cli_without_codesign(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tg, "STATE", Path(tmp)), \
                 mock.patch.object(tg.sys, "platform", "linux"), mock.patch.object(tg, "_IS_WINDOWS", False), \
-                mock.patch.object(tg, "cli_spec", return_value={"version": "1.6.0"}), \
-                mock.patch.object(tg, "verify_cli", return_value=Path(tmp) / "cli/agy"):
-            (Path(tmp) / "cli").mkdir()
-            (Path(tmp) / "cli/agy").write_bytes(b"x")
+                mock.patch.object(tg, "_IS_LINUX", True), \
+                mock.patch.object(tg, "verify_cli") as verify:
+            verify.return_value = tg.cli_binary()
+            tg.cli_binary().parent.mkdir(parents=True)
+            tg.cli_binary().write_bytes(b"x")
             config = Path(tmp) / "config.json"
             tg.atomic_json(config, {"ssh_alias": "my-vps", "socks_port": 18935})
             args = argparse.Namespace(network=False, ssh_config=None)

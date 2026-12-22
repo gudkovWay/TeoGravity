@@ -125,7 +125,14 @@ def cli_binary_name():
 
 def cli_binary(state=None):
     state = STATE if state is None else state
+    if _IS_LINUX and not _IS_WINDOWS:
+        return state / "cli" / cli_spec()["version"] / cli_binary_name()
     return state / "cli" / cli_binary_name()
+
+
+def cli_receipt():
+    directory = cli_binary().parent if _IS_LINUX and not _IS_WINDOWS else STATE
+    return directory / "cli-installation.json"
 
 
 def ssh_program():
@@ -153,7 +160,8 @@ def patch_cli(args):
     """Patch only the pinned Linux x64 eligibility screen, or restore its backup."""
     if sys.platform != "linux":
         raise Error("cli-patch currently supports only the pinned Linux x64 build.")
-    spec = json.loads((ROOT / "supported-builds.json").read_text())["cli-patch-linux-x64"]
+    pins = json.loads((ROOT / "supported-builds.json").read_text())
+    spec = pins["cli-patch-linux-x64"]
     binary = Path(args.path).expanduser().absolute()
     backup = binary.with_name(binary.name + ".agybak")
     if binary.is_symlink() or not binary.is_file() or backup.is_symlink():
@@ -162,6 +170,12 @@ def patch_cli(args):
     current = hashlib.sha256(data).hexdigest()
     original_hash, patched_hash = spec["original_sha256"], spec["patched_sha256"]
     if current not in (original_hash, patched_hash):
+        official = pins["cli-linux-x64"]
+        if current == official.get("binary_sha256"):
+            if args.restore:
+                print(f"CLI {official['version']} is already original.")
+                return
+            raise Error(f"Official CLI {official['version']} detected. cli-patch supports only {spec['version']}. No files changed.")
         raise Error("Unsupported or modified CLI: SHA-256 does not match the pinned build.")
     if backup.exists() and (not backup.is_file() or digest(backup) != original_hash):
         raise Error("Existing backup is not the pinned original; refusing to overwrite it.")
@@ -215,9 +229,9 @@ def install_cli(args):
     """Install the exact unmodified official CLI; never execute a remote shell script."""
     check_cli_platform()
     spec = cli_spec()
-    target_dir = STATE / "cli"
+    binary = cli_binary()
+    target_dir = binary.parent
     target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    binary = target_dir / cli_binary_name()
     if binary.exists() or binary.is_symlink():
         verify_cli()
         print("Проверенный официальный CLI уже установлен.")
@@ -256,13 +270,13 @@ def install_cli(args):
         receipt = {"version": spec["version"], "sha256": digest(staged), "archive_sha512": spec["sha512"],
                    "unmodified_google_binary": True}
         os.rename(staged, binary)
-    atomic_json(STATE / "cli-installation.json", receipt)
+    atomic_json(cli_receipt(), receipt)
     print(f"Установлен неизменённый официальный Antigravity CLI {spec['version']}.")
 
 
 def verify_cli():
     binary = cli_binary()
-    receipt_path = STATE / "cli-installation.json"
+    receipt_path = cli_receipt()
     if binary.is_symlink() or not binary.is_file() or not receipt_path.is_file():
         raise Error("Сначала выполните python3 teogravity.py cli-install.")
     receipt = json.loads(receipt_path.read_text())
